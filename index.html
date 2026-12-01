@@ -1,0 +1,478 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Кот и падающие коробки</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: system-ui, sans-serif;
+      color: #203a32;
+      background: #ebf3eb;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100svh;
+      display: grid;
+      place-items: center;
+      padding: 16px;
+      background: radial-gradient(ellipse at 50% 20%, #fff9e6, transparent 66%), #ebf3eb;
+    }
+    main { width: min(100%, 460px); }
+    header { margin-bottom: 12px; }
+    h1 {
+      margin: 0 0 10px;
+      font-size: clamp(1.3rem, 5.6vw, 1.9rem);
+      line-height: 1.1;
+      letter-spacing: -.045em;
+    }
+    .scores { display: flex; gap: 8px; margin: 0; }
+    .scores div {
+      display: flex;
+      align-items: baseline;
+      flex: 1;
+      gap: 8px;
+      padding: 6px 11px;
+      border: 1px solid #d0ded0;
+      border-radius: 10px;
+      background: #fffdf5;
+    }
+    dt { color: #445e53; font-size: .82rem; font-weight: 650; }
+    dd { margin: 0 0 0 auto; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .stage {
+      position: relative;
+      overflow: hidden;
+      isolation: isolate;
+      border-radius: 19px;
+      border: 2px solid #426658;
+      background: #edf6eb;
+      box-shadow: 0 5px 0 #b8cdbd;
+    }
+    canvas { display: block; width: 100%; height: auto; }
+    .overlay {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      padding: 14px;
+      background: #e4f0e462;
+    }
+    .overlay[hidden] { display: none; }
+    .panel {
+      width: min(100%, 290px);
+      padding: 22px;
+      text-align: center;
+      background: #fffdf5;
+      border: 2px solid #426658;
+      border-radius: 16px;
+      box-shadow: 0 5px 0 #426658;
+    }
+    .panel h2 { margin: 0; font-size: 1.55rem; line-height: 1.1; letter-spacing: -.04em; }
+    .panel p { margin: 9px 0 16px; color: #445e53; font-size: .93rem; }
+    button {
+      border: 1px solid #426658;
+      border-radius: 10px;
+      color: inherit;
+      font: inherit;
+      font-weight: 750;
+      cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+    }
+    button:focus-visible { outline: 3px solid #ac581d; outline-offset: 3px; }
+    .action { padding: 9px 23px; background: #f8bd75; box-shadow: 0 3px 0 #426658; }
+    .action:hover { background: #ffd49b; }
+    .controls { display: flex; gap: 8px; margin-top: 12px; }
+    .controls button {
+      flex: 1;
+      min-height: 46px;
+      background: #fffdf5;
+      touch-action: none;
+      user-select: none;
+    }
+    .controls button[data-pressed] { background: #cde5ce; }
+    .keys { margin: 8px 0 0; text-align: center; color: #445e53; font-size: .78rem; }
+    @media (pointer: coarse) { .keys { display: none; } }
+    @media (max-height: 620px) {
+      body { padding: 10px; }
+      main { width: min(100%, max(220px, calc(100svh - 150px)), 460px); }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Кот и падающие коробки</h1>
+      <dl class="scores">
+        <div><dt>Высота</dt><dd id="score">0</dd></div>
+        <div><dt>Рекорд</dt><dd id="best">0</dd></div>
+      </dl>
+    </header>
+    <div class="stage">
+      <canvas id="game" width="420" height="420" tabindex="0" aria-label="Игровое поле" aria-describedby="keyboard"></canvas>
+      <div class="overlay" id="overlay">
+        <div class="panel">
+          <h2 id="message">Выше коробок!</h2>
+          <p id="details">Уворачивайся от падающих коробок и прыгай по тем, что уже приземлились.</p>
+          <button class="action" id="start" type="button">Играть</button>
+        </div>
+      </div>
+    </div>
+    <div class="controls" aria-label="Управление">
+      <button type="button" data-key="ArrowLeft" aria-label="Влево">←</button>
+      <button type="button" data-key="ArrowRight" aria-label="Вправо">→</button>
+      <button type="button" data-key="Space">Прыжок</button>
+    </div>
+    <p class="keys" id="keyboard">← → движение · пробел — прыжок</p>
+  </main>
+  <script>
+    'use strict';
+
+    const canvas = document.querySelector('#game');
+    const ctx = canvas.getContext('2d');
+    const overlay = document.querySelector('#overlay');
+    const message = document.querySelector('#message');
+    const details = document.querySelector('#details');
+    const startButton = document.querySelector('#start');
+    const scoreLabel = document.querySelector('#score');
+    const bestLabel = document.querySelector('#best');
+    const controls = document.querySelectorAll('[data-key]');
+    const width = 420;
+    const height = 420;
+    const floor = 26;
+    const boxSize = 42;
+    const laneCount = width / boxSize;
+    const gravity = 1060;
+    const jumpSpeed = 382;
+    const step = 1 / 120;
+    const recordKey = 'cat-and-falling-boxes.best';
+    const keyboard = new Set();
+    const pointers = new Map();
+
+    let best = 0;
+    try {
+      best = Math.max(0, Number(localStorage.getItem(recordKey)) || 0);
+    } catch {
+      // The record still works for this open page if storage is blocked.
+    }
+    bestLabel.textContent = best;
+
+    let state = 'ready';
+    let cat, towers, falling, camera, elapsed, score, nextDrop, warningLane, drops, jumpQueued;
+    let lastTime, accumulator = 0;
+
+    function resetRound() {
+      cat = { x: width / 2 - 14, y: 0, w: 28, h: 27, vy: 0, grounded: true, facing: 1 };
+      towers = Array(laneCount).fill(0);
+      falling = [];
+      camera = 0;
+      elapsed = 0;
+      score = 0;
+      nextDrop = 0.8;
+      warningLane = null;
+      drops = 0;
+      scoreLabel.textContent = score;
+      clearInput();
+    }
+
+    function start() {
+      resetRound();
+      state = 'playing';
+      overlay.hidden = true;
+      accumulator = 0;
+      canvas.focus({ preventScroll: true });
+    }
+
+    function finish() {
+      state = 'over';
+      clearInput();
+      message.textContent = 'Кот попался!';
+      details.textContent = 'Высота за попытку — ' + score + '. Рекорд — ' + best + '.';
+      startButton.textContent = 'Ещё раз';
+      overlay.hidden = false;
+      startButton.focus({ preventScroll: true });
+    }
+
+    function pressed(key) {
+      return keyboard.has(key) || [...pointers.values()].some(input => input.key === key);
+    }
+
+    function clearInput() {
+      keyboard.clear();
+      pointers.clear();
+      jumpQueued = false;
+      for (const button of controls) button.removeAttribute('data-pressed');
+    }
+
+    function horizontalOverlap(x, w, otherX, otherW) {
+      return x < otherX + otherW && x + w > otherX;
+    }
+
+    function moveCat(dt) {
+      if (jumpQueued && cat.grounded) {
+        cat.vy = jumpSpeed;
+        cat.grounded = false;
+      }
+      jumpQueued = false;
+
+      const direction = Number(pressed('ArrowRight')) - Number(pressed('ArrowLeft'));
+      const oldX = cat.x;
+      if (direction) cat.facing = direction;
+      cat.x = Math.max(0, Math.min(width - cat.w, cat.x + direction * 196 * dt));
+
+      for (let lane = 0; lane < laneCount; lane++) {
+        const x = lane * boxSize;
+        if (cat.y >= towers[lane] * boxSize || !horizontalOverlap(cat.x, cat.w, x, boxSize)) continue;
+        if (oldX + cat.w <= x) cat.x = x - cat.w;
+        if (oldX >= x + boxSize) cat.x = x + boxSize;
+      }
+
+      cat.vy -= gravity * dt;
+      const oldY = cat.y;
+      const newY = oldY + cat.vy * dt;
+      let support = 0;
+      for (let lane = 0; lane < laneCount; lane++) {
+        const top = towers[lane] * boxSize;
+        if (top <= oldY && horizontalOverlap(cat.x, cat.w, lane * boxSize, boxSize)) {
+          support = Math.max(support, top);
+        }
+      }
+      cat.grounded = cat.vy <= 0 && newY <= support;
+      cat.y = cat.grounded ? support : newY;
+      if (cat.grounded) cat.vy = 0;
+    }
+
+    function chooseLane() {
+      // Place the first box beside the starting spot, so there's an early step to climb.
+      if (drops === 0) return 3;
+      const available = towers.map((_, lane) => lane)
+        .filter(lane => !falling.some(box => box.lane === lane));
+      return available[Math.floor(Math.random() * available.length)] ?? null;
+    }
+
+    function update(dt) {
+      elapsed += dt;
+      moveCat(dt);
+
+      const reached = Math.floor(cat.y / boxSize);
+      if (reached > score) {
+        score = reached;
+        scoreLabel.textContent = score;
+        if (score > best) {
+          best = score;
+          bestLabel.textContent = best;
+          try { localStorage.setItem(recordKey, best); } catch {}
+        }
+      }
+
+      const target = Math.max(0, cat.y + cat.h / 2 + floor - height / 2);
+      camera += (target - camera) * Math.min(1, dt * 9);
+
+      if (warningLane === null && elapsed >= nextDrop - 0.5) {
+        warningLane = chooseLane();
+        if (warningLane === null) nextDrop = elapsed + 0.5;
+      }
+      if (warningLane !== null && elapsed >= nextDrop) {
+        const top = towers[warningLane] * boxSize;
+        falling.push({
+          lane: warningLane,
+          y: Math.max(camera + height - floor, top + boxSize),
+          speed: Math.min(390, 250 + elapsed * 2)
+        });
+        drops++;
+        warningLane = null;
+        nextDrop = elapsed + Math.max(0.72, 1.85 - elapsed * 0.018);
+      }
+
+      for (let index = falling.length - 1; index >= 0; index--) {
+        const box = falling[index];
+        const top = towers[box.lane] * boxSize;
+        const nextY = Math.max(top, box.y - box.speed * dt);
+        const touching = horizontalOverlap(cat.x, cat.w, box.lane * boxSize, boxSize)
+          && nextY < cat.y + cat.h && box.y + boxSize > cat.y;
+        if (touching) {
+          finish();
+          return;
+        }
+        box.y = nextY;
+        if (box.y === top) {
+          towers[box.lane]++;
+          falling.splice(index, 1);
+        }
+      }
+    }
+
+    function screenY(worldY) {
+      return height - floor + camera - worldY;
+    }
+
+    function drawBox(x, y, dropping = false) {
+      ctx.fillStyle = dropping ? '#dc9658' : '#c78954';
+      ctx.fillRect(x + 1, y + 1, boxSize - 2, boxSize - 2);
+      ctx.fillStyle = dropping ? '#f5b77c' : '#e3aa71';
+      ctx.fillRect(x + 3, y + 3, boxSize - 6, boxSize - 8);
+      ctx.fillStyle = '#ffdaa5';
+      ctx.fillRect(x + 17, y + 2, 8, 17);
+      ctx.strokeStyle = '#825435';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(x + 1, y + 1, boxSize - 2, boxSize - 2);
+      ctx.fillStyle = '#825435';
+      ctx.fillRect(x + 7, y + 29, 10, 2);
+      ctx.fillRect(x + 7, y + 33, 6, 2);
+    }
+
+    function drawCat() {
+      ctx.save();
+      ctx.translate(cat.x + cat.w / 2, screenY(cat.y));
+      ctx.scale(cat.facing, 1);
+
+      ctx.strokeStyle = '#a24a24';
+      ctx.lineWidth = 4;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-10, -7);
+      ctx.quadraticCurveTo(-17, -8, -15, -17);
+      ctx.stroke();
+
+      ctx.fillStyle = '#ea873e';
+      ctx.strokeStyle = '#7b3e24';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(-11, -15, 21, 15, 6);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(-8, -23);
+      ctx.lineTo(-7, -29);
+      ctx.lineTo(-1, -25);
+      ctx.lineTo(7, -25);
+      ctx.lineTo(12, -29);
+      ctx.lineTo(14, -21);
+      ctx.quadraticCurveTo(17, -11, 9, -9);
+      ctx.lineTo(-1, -9);
+      ctx.quadraticCurveTo(-10, -10, -8, -23);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffdfb3';
+      ctx.beginPath();
+      ctx.ellipse(6, -13, 6, 4, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#3e2921';
+      ctx.fillRect(0, -20, 2, 3);
+      ctx.fillRect(9, -20, 2, 3);
+      ctx.fillRect(5, -16, 3, 2);
+      ctx.restore();
+    }
+
+    function draw() {
+      ctx.fillStyle = '#edf6eb';
+      ctx.fillRect(0, 0, width, height);
+      const ground = screenY(0);
+
+      ctx.strokeStyle = '#d3e5d5';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let x = boxSize; x < width; x += boxSize) {
+        ctx.moveTo(x + 0.5, 0);
+        ctx.lineTo(x + 0.5, height);
+      }
+      for (let y = ground % boxSize; y < height; y += boxSize) {
+        ctx.moveTo(0, Math.floor(y) + 0.5);
+        ctx.lineTo(width, Math.floor(y) + 0.5);
+      }
+      ctx.stroke();
+
+      if (ground < height) {
+        ctx.fillStyle = '#bdd6bb';
+        ctx.fillRect(0, ground, width, height - ground);
+        ctx.fillStyle = '#69947e';
+        ctx.fillRect(0, ground, width, 2);
+      }
+
+      const lowestRow = Math.max(0, Math.floor((ground - height) / boxSize));
+      const highestRow = Math.ceil(ground / boxSize);
+      for (let lane = 0; lane < laneCount; lane++) {
+        for (let row = lowestRow; row < Math.min(towers[lane], highestRow); row++) {
+          drawBox(lane * boxSize, screenY((row + 1) * boxSize));
+        }
+      }
+      for (const box of falling) drawBox(box.lane * boxSize, screenY(box.y + boxSize), true);
+      drawCat();
+
+      if (warningLane !== null && state === 'playing') {
+        ctx.fillStyle = '#ab4a25';
+        ctx.beginPath();
+        ctx.roundRect(warningLane * boxSize + 4, 3, boxSize - 8, 7, 3);
+        ctx.fill();
+      }
+    }
+
+    function resizeCanvas() {
+      const ratio = Math.min(2, window.devicePixelRatio || 1);
+      canvas.width = Math.round(width * ratio);
+      canvas.height = Math.round(height * ratio);
+      ctx.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
+      draw();
+    }
+
+    function frame(time) {
+      if (lastTime !== undefined && state === 'playing') {
+        accumulator += Math.min(0.05, (time - lastTime) / 1000);
+        while (accumulator >= step && state === 'playing') {
+          accumulator -= step;
+          update(step);
+        }
+      }
+      lastTime = time;
+      draw();
+      requestAnimationFrame(frame);
+    }
+
+    startButton.addEventListener('click', start);
+    window.addEventListener('keydown', event => {
+      if (state !== 'playing' || !['ArrowLeft', 'ArrowRight', 'Space'].includes(event.code)) return;
+      event.preventDefault();
+      if (event.code === 'Space' && !event.repeat) jumpQueued = true;
+      keyboard.add(event.code);
+    });
+    window.addEventListener('keyup', event => keyboard.delete(event.code));
+    window.addEventListener('blur', clearInput);
+    window.addEventListener('resize', resizeCanvas);
+
+    for (const button of controls) {
+      button.addEventListener('pointerdown', event => {
+        if (state !== 'playing' || event.button !== 0) return;
+        event.preventDefault();
+        button.setPointerCapture(event.pointerId);
+        const key = button.dataset.key;
+        pointers.set(event.pointerId, { key, button });
+        button.setAttribute('data-pressed', '');
+        if (key === 'Space') jumpQueued = true;
+      });
+
+      function release(event) {
+        pointers.delete(event.pointerId);
+        if (!pressed(button.dataset.key)) button.removeAttribute('data-pressed');
+      }
+
+      button.addEventListener('pointerup', release);
+      button.addEventListener('pointercancel', release);
+      button.addEventListener('lostpointercapture', release);
+
+      button.addEventListener('click', event => {
+        if (state !== 'playing' || event.detail !== 0) return;
+        if (button.dataset.key === 'Space') jumpQueued = true;
+      });
+    }
+
+    resetRound();
+    resizeCanvas();
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>
